@@ -1,0 +1,946 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#000000">
+<title>Escape from Little St. James</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body {
+    background:#000; width:100%; height:100%;
+    overflow:hidden; font-family:'Courier New',monospace;
+    touch-action:none;
+  }
+  #wrap {
+    position:fixed; inset:0;
+    display:flex; align-items:center; justify-content:center;
+    background:#000;
+  }
+  #c { display:block; image-rendering:pixelated; }
+
+  /* Touch control overlay */
+  #overlay { position:fixed; inset:0; pointer-events:none; }
+
+  /* D-pad container — bottom left */
+  #dpad {
+    position:absolute; bottom:18px; left:12px;
+    width:180px; height:180px;
+    pointer-events:none;
+  }
+  .btn {
+    position:absolute;
+    display:flex; align-items:center; justify-content:center;
+    background:rgba(255,255,255,0.10);
+    border:2px solid rgba(255,255,255,0.22);
+    border-radius:14px;
+    color:rgba(255,255,255,0.70);
+    pointer-events:auto;
+    user-select:none; -webkit-user-select:none;
+    touch-action:manipulation;
+    font-size:26px;
+    transition:background .07s;
+  }
+  .btn.pressed { background:rgba(255,255,255,0.30); }
+
+  /* D-pad cross positions (54×54 each, centered in 180×180) */
+  #bu { width:54px; height:54px; top:0;   left:63px; }
+  #bd { width:54px; height:54px; bottom:0;left:63px; }
+  #bl { width:54px; height:54px; top:63px;left:0;    }
+  #br { width:54px; height:54px; top:63px;right:0;   }
+
+  /* Talk / action button — bottom right */
+  #btalk {
+    position:absolute; bottom:30px; right:20px;
+    width:80px; height:80px;
+    background:rgba(233,69,96,0.18);
+    border:2px solid rgba(233,69,96,0.50);
+    border-radius:50%;
+    color:rgba(233,69,96,0.95);
+    font-size:12px; font-weight:bold; letter-spacing:1px;
+    font-family:'Courier New',monospace;
+    pointer-events:auto;
+    user-select:none; -webkit-user-select:none;
+    touch-action:manipulation;
+    display:flex; align-items:center; justify-content:center;
+  }
+  #btalk.pressed { background:rgba(233,69,96,0.40); }
+
+  /* Tap hint (crawl screen) */
+  #tap-hint {
+    position:absolute; bottom:8px; left:0; right:0;
+    text-align:center;
+    color:rgba(255,255,255,0.35);
+    font-size:11px; letter-spacing:1px;
+    font-family:'Courier New',monospace;
+    pointer-events:none;
+  }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="700" height="480"></canvas></div>
+
+<div id="overlay">
+  <!-- D-pad -->
+  <div id="dpad">
+    <div class="btn" id="bu">▲</div>
+    <div class="btn" id="bd">▼</div>
+    <div class="btn" id="bl">◀</div>
+    <div class="btn" id="br">▶</div>
+  </div>
+  <!-- Talk / advance button -->
+  <div id="btalk">TALK</div>
+  <!-- Hint shown during crawl -->
+  <div id="tap-hint">TAP ANYWHERE TO BEGIN</div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const CW = 700, CH = 480;
+
+// ═══════════════════════════════════════════════════════════
+// RESPONSIVE CANVAS SCALING
+// ═══════════════════════════════════════════════════════════
+function sizeCanvas() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const scale = Math.min(vw / CW, vh / CH);
+  canvas.style.width  = Math.floor(CW * scale) + 'px';
+  canvas.style.height = Math.floor(CH * scale) + 'px';
+}
+window.addEventListener('resize', sizeCanvas);
+window.addEventListener('orientationchange', () => setTimeout(sizeCanvas, 120));
+sizeCanvas();
+
+// ═══════════════════════════════════════════════════════════
+// CHARACTER IMAGES — loaded from Wikimedia Commons
+// ═══════════════════════════════════════════════════════════
+const WIKI_PAGES = {
+  clinton:    'Bill_Clinton',
+  musk:       'Elon_Musk',
+  schiff:     'Adam_Schiff',
+  maxwell:    'Ghislaine_Maxwell',
+  acosta:     'Alexander_Acosta',
+  bannon:     'Steve_Bannon',
+  patel:      'Kash_Patel',
+  rfk:        'Robert_F._Kennedy_Jr.',
+  dershowitz: 'Alan_Dershowitz',
+  trump:      'Donald_Trump',
+};
+const IMGS = {};
+async function loadImages() {
+  const entries = Object.entries(WIKI_PAGES);
+  await Promise.all(entries.map(async ([id, page]) => {
+    try {
+      const r = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${page}`);
+      const d = await r.json();
+      const url = d.thumbnail?.source;
+      if (!url) return;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload  = () => { IMGS[id] = img; };
+      img.onerror = () => { IMGS[id] = null; };
+      img.src = url;
+    } catch(e) { IMGS[id] = null; }
+  }));
+}
+loadImages();
+
+// ═══════════════════════════════════════════════════════════
+// WORLD DEFINITION
+// ═══════════════════════════════════════════════════════════
+const ROW_H = 52;
+const VAN_W = 84, VAN_H = 40;
+const PLYR_R = 13;
+const HOP_X = 46;
+
+const ROWS = [
+  {type:'finish',     bg:'#1a0a3a'},
+  {type:'safe',       bg:'#1a3a12', charId:'acosta'},
+  {type:'van',  dir: 1, spd:140, n:3, vc:'#ebebeb', lbl:'NO CLIENT LIST'},
+  {type:'checkpoint', bg:'#0d2b0d'},
+  {type:'safe',       bg:'#1a3a12', charId:'patel'},
+  {type:'van',  dir:-1, spd:120, n:3, vc:'#d5d5d5', lbl:'TOTALLY NORMAL VAN'},
+  {type:'van',  dir: 1, spd:155, n:3, vc:'#e8e8e8', lbl:'CLASSIFIED VEHICLE'},
+  {type:'checkpoint', bg:'#0d2b0d'},
+  {type:'safe',       bg:'#1a3a12', charId:'maxwell'},
+  {type:'van',  dir:-1, spd:105, n:3, vc:'#f0f0f0', lbl:'MASSAGE THERAPY'},
+  {type:'checkpoint', bg:'#0d2b0d'},
+  {type:'safe',       bg:'#1a3a12', charId:'schiff'},
+  {type:'van',  dir: 1, spd:145, n:3, vc:'#e0e0e0', lbl:'EPSTEIN ISLAND TOURS'},
+  {type:'van',  dir:-1, spd:125, n:4, vc:'#d8d8d8', lbl:'NDA SERVICES LLC'},
+  {type:'checkpoint', bg:'#0d2b0d'},
+  {type:'safe',       bg:'#1a3a12', charId:'bannon'},
+  {type:'van',  dir: 1, spd:160, n:3, vc:'#e5e5e5', lbl:'GOD\'S TRANSPORTATION'},
+  {type:'checkpoint', bg:'#0d2b0d'},
+  {type:'safe',       bg:'#1a3a12', charId:'dershowitz'},
+  {type:'van',  dir:-1, spd:130, n:4, vc:'#eaeaea', lbl:'NO COMPUTER NEEDED'},
+  {type:'van',  dir: 1, spd:150, n:3, vc:'#e3e3e3', lbl:'FLIGHT RECORDS INC'},
+  {type:'checkpoint', bg:'#0d2b0d'},
+  {type:'safe',       bg:'#1a3a12', charId:'rfk'},
+  {type:'van',  dir: 1, spd:115, n:3, vc:'#f5f5f5', lbl:'DINOSAUR BONE TOURS'},
+  {type:'checkpoint', bg:'#0d2b0d'},
+  {type:'safe',       bg:'#1a3a12', charId:'musk'},
+  {type:'van',  dir:-1, spd:175, n:3, vc:'#2a2a2a', lbl:'GOVT CONTRACT E-1313'},
+  {type:'van',  dir: 1, spd:135, n:4, vc:'#ececec', lbl:'NOT A VAN'},
+  {type:'checkpoint', bg:'#0d2b0d'},
+  {type:'safe',       bg:'#1a3a12', charId:'clinton'},
+  {type:'van',  dir: 1, spd: 80, n:3, vc:'#f8f8f8', lbl:'DEFINITELY NOT EPSTEIN'},
+  {type:'start',      bg:'#0f2a40'},
+];
+const NUM_ROWS = ROWS.length;
+
+// ═══════════════════════════════════════════════════════════
+// CHARACTERS
+// ═══════════════════════════════════════════════════════════
+const CHARS = {
+  clinton: {
+    name:'Bill Clinton', imgId:'clinton', color:'#1d4ed8', talkCount:0,
+    dialogues:[
+      "I have no idea what island you escaped from. I flew there exactly four trips. I mean 26. I mean some. Anyway — run.",
+      "These vans have nothing to do with me. My saxophone was purely decorative. I feel your pain. Now please keep moving.",
+      "My lawyers have filed a 400-page brief explaining why I am not technically on this road. It's in a jurisdiction thing.",
+      "FINE. The saxophone was Epstein's. I don't own a saxophone. What is a saxophone. These vans are also not mine.",
+      "I gave a sworn statement to the House Oversight Committee explaining everything. It's classified. Move. NOW.",
+    ]
+  },
+  musk: {
+    name:'Elon Musk', imgId:'musk', color:'#475569', talkCount:0,
+    dialogues:[
+      "I was going to visit the island — for scientific reasons — but I declined. I definitely didn't email asking about parties.",
+      "No one pushed harder than me for those files. I REFUSED to go to the island. *internally: why did I ask about the wildest night*",
+      "*fires van drivers via tweet* There. I've solved your problem. Also I've renamed this road 'X Road'. And I've bought the vans.",
+      "I have 16 emails with Epstein and none of them are what they look like. The context is very important. It was about solar energy.",
+      "pedo guy *points at all the vans* also I'm going to Mars BYE *the rocket is van-shaped*",
+    ]
+  },
+  schiff: {
+    name:'Adam Schiff', imgId:'schiff', color:'#1e3a8a', talkCount:0,
+    dialogues:[
+      "I have seen evidence — and I want to be very clear — I have SEEN evidence... those vans are heading your way.",
+      "The intelligence community has briefed me. I cannot share what they told me about the vans. Trust me. BIG eyes.",
+      "*eyes widen to 55% of face* Run. Diagonally. They cannot turn as sharply diagonally. That is classified information.",
+      "I have filed a letter demanding an audit of these vans' handling of their van-related activities. Very thorough letter.",
+      "*eyes now 70% of face* THE VANS... WERE RUSSIA THE WHOLE TIME. GO. JUST GO.",
+    ]
+  },
+  maxwell: {
+    name:'Ghislaine Maxwell', imgId:'maxwell', color:'#92400e', talkCount:0,
+    dialogues:[
+      "These vans? I organized their schedules. Very legitimate transportation. Marine conservation related. I know nothing.",
+      "I have never seen those drivers before. I certainly didn't recruit them. I didn't recruit anyone. At anything. Ever.",
+      "My submarine is two miles offshore. I'm not fleeing. I'm doing research. Scientific research. Into the deep ocean.",
+      "I said: 'I agree' when asked if Jeffrey was a deviant. That was a mistranslation. Of English. In English.",
+      "I'M INNOCENT AND ALSO I ORGANIZED THESE CHECKPOINTS FOR YOUR BENEFIT. YOU'RE WELCOME. GOODBYE.",
+    ]
+  },
+  acosta: {
+    name:'Alex Acosta', imgId:'acosta', color:'#1e40af', talkCount:0,
+    dialogues:[
+      "I made a deal. A comprehensive deal. It immunized a lot of... ground. You should keep moving. Take my advice on deals.",
+      "I was told — and I need to be careful — I was told Epstein 'belonged to intelligence.' I cannot say more. Please go.",
+      "I resigned as Labor Secretary. I stand here now as penance. Also because these vans know who I am and don't hit me.",
+      "The non-prosecution agreement was sealed. It was always sealed. If you make it to Trump... tell him I'm sorry.",
+      "Tell him I should have done more. Tell him the deal should never have happened. *stares at vans that slow briefly* They remember me.",
+    ]
+  },
+  bannon: {
+    name:'Steve Bannon', imgId:'bannon', color:'#7f1d1d', talkCount:0,
+    dialogues:[
+      "I demanded those files be released! I was the LOUDEST. I called Epstein... a business contact. Financial genius. 'God.' Whatever.",
+      "Jeffrey sent me an Apple Watch. And my son one. Both Hermès. Totally standard business gifts. I barely knew the man I called God.",
+      "The Pope? No connection to the island. I was planning to take him DOWN but through separate channels. The vans are unrelated.",
+      "I had hundreds of friendly texts with him. Hundreds. But I didn't LIKE like him. He was an asset. A source. A God-adjacent contact.",
+      "RELEASE THE FILES. RELEASE ALL OF THEM. *someone hands him the file about the Hermès watch* ...Release most of the files.",
+    ]
+  },
+  dershowitz: {
+    name:'Alan Dershowitz', imgId:'dershowitz', color:'#164e63', talkCount:0,
+    dialogues:[
+      "I negotiated Epstein's plea deal for purely legal reasons. The charges were complex. Federal jurisdiction is very nuanced.",
+      "I NEVER received a massage on that island. I was there to discuss legal strategy. In a swimsuit. Strategically.",
+      "I DO NOT OWN A COMPUTER. I NEVER WENT ON ANY WEBSITES. I have an iPhone and a printer. That is completely different.",
+      "Virginia Giuffre acknowledged she 'may have made a mistake.' The lawsuit is dismissed. The massages never happened. I have nothing.",
+      "I am a professor at Harvard Law. My entire reputation rests on the fact that I DO NOT OWN A COMPUTER. GOOD DAY.",
+    ]
+  },
+  rfk: {
+    name:'RFK Jr.', imgId:'rfk', color:'#14532d', talkCount:0,
+    dialogues:[
+      "I went fossil hunting in South Dakota with Epstein and Maxwell. Dinosaur bones. Completely normal scientific expedition.",
+      "We were looking for Triceratops remains. Ghislaine was very knowledgeable about geological strata. Jeffrey bankrolled the trip.",
+      "I barely knew him. We only found each other through our mutual interest in paleontology and prehistoric life. And the vans.",
+      "As HHS Secretary I am now in charge of American health. The fossil hunting was research. Into ancient health. For Americans.",
+      "The vaccines caused the dinosaurs to go extinct. *points at van* THAT van is a vaccine van. I can tell by the wheels.",
+    ]
+  },
+  patel: {
+    name:'Kash Patel', imgId:'patel', color:'#1e3a8a', talkCount:0,
+    dialogues:[
+      "I told Congress to 'put on their big boy pants and let us know who the pedophiles are.' That was before I became the one delaying files.",
+      "I said 'Absolutely, Senator' when asked if I'd help uncover the Epstein network. Context matters. 'Absolutely' means many things.",
+      "The FBI is processing over one million additional documents. This takes time. How much time? A few more weeks. For two years.",
+      "Court orders are tying my hands. Which court orders? *checks notes* Very classified court orders. In a sealed file. I cannot say.",
+      "I was going to release everything. Then I became director and realized the everything was... inconvenient. Structurally. For America.",
+    ]
+  },
+};
+
+const TRUMP_CHAR = {
+  name:'Donald Trump', imgId:'trump', color:'#b45309',
+  lines:[
+    "Tremendous. Just tremendous. You made it. Most people don't make it. Believe me. The best people make it.",
+    "You know I said about Epstein: 'he likes beautiful women... many of them on the younger side.' I was right! I'm always right.",
+    "He was a terrific guy. Great parties. I went twice. I didn't go. I was there. He introduced me to someone. Very normal.",
+    "The files? Beautiful. I'll look at them after golf. Big golf. The best golf. The files will be DECLASSIFIED. Tomorrow. Or next week.",
+  ]
+};
+
+// ═══════════════════════════════════════════════════════════
+// VAN INIT
+// ═══════════════════════════════════════════════════════════
+function initVans() {
+  ROWS.forEach(row => {
+    if (row.type !== 'van') return;
+    row.vans = [];
+    const gap = (CW + VAN_W * 2) / row.n;
+    for (let j = 0; j < row.n + 2; j++) {
+      const base = row.dir === 1 ? -VAN_W + j * gap : CW + VAN_W + j * gap;
+      row.vans.push({ x: base + (Math.random()-0.5)*30 });
+    }
+  });
+}
+initVans();
+
+// ═══════════════════════════════════════════════════════════
+// STAR WARS CRAWL
+// ═══════════════════════════════════════════════════════════
+const CRAWL_LINES = [
+  '',
+  'A LONG TIME AGO, ON AN ISLAND',
+  'VERY FAR FROM ACCOUNTABILITY...',
+  '',
+  '  E S C A P E',
+  'FROM LITTLE ST. JAMES',
+  '',
+  'You are a Fellow of the Foundation',
+  'for American Innovation (FAI).',
+  '',
+  'Your visit to Little St. James',
+  'uncovered Epstein\'s cover-up.',
+  'The files are in your bag.',
+  '',
+  'White vans stand between you',
+  'and President Trump.',
+  '',
+  'He once said of Epstein:',
+  '"He likes beautiful women...',
+  'many on the younger side."',
+  '',
+  'He was more right than he knew.',
+  '',
+  'DELIVER THE FILES.',
+  '',
+  '   ★ ★ ★',
+  '',
+];
+let crawlY = CH + 20;
+let crawlDone = false;
+
+// ═══════════════════════════════════════════════════════════
+// PLAYER
+// ═══════════════════════════════════════════════════════════
+const player = {
+  row: NUM_ROWS - 1, x: CW / 2,
+  visualX: CW / 2, visualY: 0,
+  lastCheckpoint: NUM_ROWS - 1,
+  dead: false, deadTimer: 0,
+  moving: false,
+  hopT: 0,
+  hopFrom: {x:0, row:0}, hopTo:{x:0, row:0},
+};
+
+// ═══════════════════════════════════════════════════════════
+// CAMERA
+// ═══════════════════════════════════════════════════════════
+let camY = NUM_ROWS * ROW_H - CH;
+
+// ═══════════════════════════════════════════════════════════
+// STATE
+// ═══════════════════════════════════════════════════════════
+let gameState = 'crawl';
+let bobTime = 0;
+
+// ═══════════════════════════════════════════════════════════
+// DIALOG
+// ═══════════════════════════════════════════════════════════
+let dlgChar = null, dlgLines = [], dlgIdx = 0;
+let dlgText = '', dlgFull = '', dlgDone = false, dlgTimer = null;
+
+function openDialog(char, lines) {
+  dlgChar = char; dlgLines = lines; dlgIdx = 0;
+  gameState = 'dialog';
+  startTypewriter(dlgLines[0]);
+}
+function startTypewriter(text) {
+  dlgFull = text; dlgText = ''; dlgDone = false;
+  clearInterval(dlgTimer);
+  let i = 0;
+  dlgTimer = setInterval(() => {
+    dlgText += dlgFull[i++];
+    if (i >= dlgFull.length) { clearInterval(dlgTimer); dlgDone = true; }
+  }, 24);
+}
+function advanceDialog() {
+  if (!dlgDone) { clearInterval(dlgTimer); dlgText = dlgFull; dlgDone = true; return; }
+  dlgIdx++;
+  if (dlgIdx < dlgLines.length) { startTypewriter(dlgLines[dlgIdx]); return; }
+  clearInterval(dlgTimer);
+  dlgChar = null;
+  gameState = gameState === 'win' ? 'win' : 'playing';
+}
+
+// ═══════════════════════════════════════════════════════════
+// TOAST
+// ═══════════════════════════════════════════════════════════
+let toast = '', toastT = 0;
+function showToast(msg) { toast = msg; toastT = 2200; }
+
+// ═══════════════════════════════════════════════════════════
+// KEYBOARD INPUT (desktop fallback)
+// ═══════════════════════════════════════════════════════════
+const keysDown = new Set();
+window.addEventListener('keydown', e => {
+  const k = e.key;
+  if (keysDown.has(k)) { e.preventDefault(); return; }
+  keysDown.add(k);
+  if (gameState === 'crawl') { crawlDone = true; e.preventDefault(); return; }
+  if ((k === ' ' || k === 'Enter') && gameState === 'dialog') { advanceDialog(); e.preventDefault(); return; }
+  if (k === 'Escape' && gameState === 'dialog') { advanceDialog(); e.preventDefault(); return; }
+  if (gameState !== 'playing' || player.dead || player.moving) { e.preventDefault(); return; }
+  if (k === 'ArrowUp'    || k === 'w' || k === 'W') hopPlayer(player.row - 1, player.x);
+  if (k === 'ArrowDown'  || k === 's' || k === 'S') hopPlayer(player.row + 1, player.x);
+  if (k === 'ArrowLeft'  || k === 'a' || k === 'A') hopPlayer(player.row, Math.max(28, player.x - HOP_X));
+  if (k === 'ArrowRight' || k === 'd' || k === 'D') hopPlayer(player.row, Math.min(CW-28, player.x + HOP_X));
+  if (k === ' ' || k === 'Enter') tryTalk();
+  e.preventDefault();
+});
+window.addEventListener('keyup', e => keysDown.delete(e.key));
+
+// ═══════════════════════════════════════════════════════════
+// TOUCH INPUT
+// ═══════════════════════════════════════════════════════════
+function addTouchBtn(id, onPress) {
+  const el = document.getElementById(id);
+  el.addEventListener('touchstart', e => {
+    e.preventDefault();
+    el.classList.add('pressed');
+    onPress();
+  }, { passive: false });
+  el.addEventListener('touchend', e => {
+    e.preventDefault();
+    el.classList.remove('pressed');
+  }, { passive: false });
+  el.addEventListener('touchcancel', () => el.classList.remove('pressed'));
+}
+
+// Up — also skips crawl / advances dialog
+addTouchBtn('bu', () => {
+  if (gameState === 'crawl') { crawlDone = true; return; }
+  if (gameState === 'dialog') { advanceDialog(); return; }
+  if (gameState !== 'playing' || player.dead || player.moving) return;
+  hopPlayer(player.row - 1, player.x);
+});
+addTouchBtn('bd', () => {
+  if (gameState !== 'playing' || player.dead || player.moving) return;
+  hopPlayer(player.row + 1, player.x);
+});
+addTouchBtn('bl', () => {
+  if (gameState !== 'playing' || player.dead || player.moving) return;
+  hopPlayer(player.row, Math.max(28, player.x - HOP_X));
+});
+addTouchBtn('br', () => {
+  if (gameState !== 'playing' || player.dead || player.moving) return;
+  hopPlayer(player.row, Math.min(CW-28, player.x + HOP_X));
+});
+// Talk button — also skips crawl / advances dialog
+addTouchBtn('btalk', () => {
+  if (gameState === 'crawl') { crawlDone = true; return; }
+  if (gameState === 'dialog') { advanceDialog(); return; }
+  if (gameState !== 'playing' || player.dead) return;
+  tryTalk();
+});
+
+// Tap anywhere on canvas to skip crawl / advance dialog
+document.getElementById('wrap').addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (gameState === 'crawl') { crawlDone = true; }
+  else if (gameState === 'dialog') { advanceDialog(); }
+}, { passive: false });
+
+// Show/hide tap-hint and controls based on state
+function updateOverlay() {
+  const hint = document.getElementById('tap-hint');
+  const dpad = document.getElementById('dpad');
+  const btalk = document.getElementById('btalk');
+  if (gameState === 'crawl') {
+    hint.style.display = '';
+    dpad.style.display = 'none';
+    btalk.style.display = 'none';
+  } else {
+    hint.style.display = 'none';
+    dpad.style.display = '';
+    btalk.style.display = '';
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+// GAME LOGIC
+// ═══════════════════════════════════════════════════════════
+function hopPlayer(toRow, toX) {
+  toRow = Math.max(0, Math.min(NUM_ROWS-1, toRow));
+  player.moving = true;
+  player.hopT = 0;
+  player.hopFrom = { x: player.x, row: player.row };
+  player.hopTo   = { x: toX, row: toRow };
+  player.row = toRow; player.x = toX;
+  checkCheckpoint();
+  if (toRow === 0) triggerWin();
+}
+
+function tryTalk() {
+  const row = ROWS[player.row];
+  if (row.type === 'safe' && row.charId && CHARS[row.charId]) {
+    const c = CHARS[row.charId];
+    const lineIdx = c.talkCount % c.dialogues.length;
+    c.talkCount++;
+    openDialog(c, [c.dialogues[lineIdx]]);
+  }
+}
+
+function triggerWin() {
+  gameState = 'win';
+  openDialog(TRUMP_CHAR, TRUMP_CHAR.lines);
+}
+
+function checkCheckpoint() {
+  if (player.row < player.lastCheckpoint) {
+    const row = ROWS[player.row];
+    if (row.type === 'checkpoint' || row.type === 'safe') {
+      player.lastCheckpoint = player.row;
+      if (row.type === 'checkpoint') showToast('✓ CHECKPOINT — files safe!');
+    }
+  }
+}
+
+function killPlayer() {
+  if (player.dead || gameState !== 'playing') return;
+  player.dead = true; player.deadTimer = 1500;
+  showToast('💥 VAN GOT YOU — returning to checkpoint...');
+}
+
+function respawn() {
+  player.row = player.lastCheckpoint;
+  player.x = CW / 2;
+  player.moving = false;
+  player.dead = false;
+}
+
+// ═══════════════════════════════════════════════════════════
+// UPDATE
+// ═══════════════════════════════════════════════════════════
+let last = 0;
+function update(dt) {
+  bobTime += dt * 0.003;
+  toastT = Math.max(0, toastT - dt);
+
+  if (gameState === 'crawl') {
+    crawlY -= dt * 0.055;
+    const totalH = CRAWL_LINES.length * 34 + CH;
+    if (crawlY < -totalH || crawlDone) {
+      crawlDone = true;
+      gameState = 'playing';
+      camY = NUM_ROWS * ROW_H - CH;
+    }
+    updateOverlay();
+    return;
+  }
+  updateOverlay();
+
+  if (player.moving) {
+    player.hopT += dt / 110;
+    if (player.hopT >= 1) { player.hopT = 1; player.moving = false; }
+    player.visualX = lerp(player.hopFrom.x, player.hopTo.x, ease(player.hopT));
+    const wfrom = player.hopFrom.row * ROW_H + ROW_H/2;
+    const wto   = player.hopTo.row   * ROW_H + ROW_H/2;
+    const arc = Math.sin(player.hopT * Math.PI) * 9;
+    player.visualY = lerp(wfrom, wto, ease(player.hopT)) - arc;
+  } else {
+    player.visualX = player.x;
+    player.visualY = player.row * ROW_H + ROW_H/2;
+  }
+
+  const targetCam = player.row * ROW_H - CH * 0.70;
+  camY = lerp(camY, Math.max(0, Math.min(NUM_ROWS*ROW_H - CH, targetCam)), 0.13);
+
+  if (gameState !== 'playing') return;
+
+  if (player.dead) { player.deadTimer -= dt; if (player.deadTimer <= 0) respawn(); return; }
+
+  const sec = dt / 1000;
+  ROWS.forEach(row => {
+    if (row.type !== 'van') return;
+    row.vans.forEach(v => {
+      v.x += row.dir * row.spd * sec;
+      if (row.dir ===  1 && v.x > CW + VAN_W + 5) v.x = -VAN_W;
+      if (row.dir === -1 && v.x < -VAN_W - 5)      v.x = CW;
+    });
+  });
+
+  const cur = ROWS[player.row];
+  if (cur.type === 'van') {
+    for (const v of cur.vans) {
+      if (v.x < player.x + PLYR_R + 4 && v.x + VAN_W > player.x - PLYR_R - 4) {
+        killPlayer(); break;
+      }
+    }
+  }
+}
+
+function lerp(a,b,t) { return a + (b-a)*t; }
+function ease(t) { return t<0.5 ? 2*t*t : -1+(4-2*t)*t; }
+
+// ═══════════════════════════════════════════════════════════
+// RENDER
+// ═══════════════════════════════════════════════════════════
+function render() {
+  ctx.clearRect(0, 0, CW, CH);
+
+  if (gameState === 'crawl') { renderCrawl(); return; }
+
+  ctx.fillStyle = '#06090f'; ctx.fillRect(0, 0, CW, CH);
+
+  for (let r = 0; r < NUM_ROWS; r++) {
+    const sy = r * ROW_H - camY;
+    if (sy > CH + ROW_H || sy < -ROW_H) continue;
+    drawRow(r, sy);
+  }
+
+  if (!player.dead || Math.floor(bobTime * 8) % 2 === 0) {
+    drawPlayer(player.visualX, player.visualY - camY);
+  }
+
+  drawHUD();
+  if (gameState === 'dialog' || gameState === 'win') drawDialog();
+
+  if (toastT > 0) {
+    ctx.font = 'bold 12px Courier New'; ctx.textAlign = 'center';
+    const tw = ctx.measureText(toast).width + 28;
+    const alpha = Math.min(1, toastT / 300);
+    ctx.fillStyle = `rgba(251,191,36,${alpha*0.95})`;
+    rr(CW/2 - tw/2, 28, tw, 26, 5); ctx.fill();
+    ctx.fillStyle = `rgba(10,10,20,${alpha})`;
+    ctx.fillText(toast, CW/2, 46);
+  }
+}
+
+function renderCrawl() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, CW, CH);
+  ctx.fillStyle = '#fff';
+  for (let i = 0; i < 80; i++) {
+    const sx = ((i*137.5)%700), sy = ((i*93.7)%480);
+    const r = 0.5 + (i%3)*0.5;
+    ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI*2); ctx.fill();
+  }
+
+  const LINE_H = 34;
+  const VANISH_Y = CH * 0.08;
+
+  ctx.save();
+  CRAWL_LINES.forEach((line, i) => {
+    const worldY = crawlY + i * LINE_H;
+    if (worldY < VANISH_Y || worldY > CH + LINE_H) return;
+    const progress = (worldY - VANISH_Y) / (CH - VANISH_Y);
+    const scale = 0.2 + progress * 0.8;
+    const alpha = Math.min(1, progress * 3);
+    const fontSize = Math.round(10 + scale * 16);
+    ctx.font = `bold ${fontSize}px 'Courier New'`;
+    ctx.textAlign = 'center';
+    const isTitle = line.includes('ESCAPE') || line.includes('ST. JAMES') || line.includes('★');
+    ctx.fillStyle = `rgba(${isTitle ? '255,200,0' : '255,220,50'},${alpha})`;
+    ctx.fillText(line, CW/2, worldY);
+  });
+  ctx.restore();
+
+  // Mobile-friendly skip hint drawn on canvas
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.font = '11px Courier New'; ctx.textAlign = 'center';
+  ctx.fillText('TAP ANYWHERE TO BEGIN', CW/2, CH - 14);
+}
+
+function drawRow(r, sy) {
+  const row = ROWS[r];
+
+  if (row.type === 'van') {
+    ctx.fillStyle = '#2c2c2c'; ctx.fillRect(0, sy, CW, ROW_H);
+    ctx.strokeStyle = 'rgba(255,235,0,0.45)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, sy+1); ctx.lineTo(CW, sy+1); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, sy+ROW_H-1); ctx.lineTo(CW, sy+ROW_H-1); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.lineWidth = 1.5;
+    ctx.setLineDash([16,12]);
+    ctx.beginPath(); ctx.moveTo(0, sy+ROW_H/2); ctx.lineTo(CW, sy+ROW_H/2); ctx.stroke();
+    ctx.setLineDash([]);
+    row.vans.forEach(v => drawVan(v.x, sy+5, row.vc, row.lbl));
+
+  } else if (row.type === 'safe') {
+    ctx.fillStyle = '#163a0e'; ctx.fillRect(0, sy, CW, ROW_H);
+    for (let gx = 8; gx < CW; gx += 20) {
+      ctx.fillStyle = 'rgba(30,80,20,0.45)';
+      ctx.fillRect(gx, sy+6, 2, ROW_H-12);
+    }
+    ctx.fillStyle = '#b8966a'; ctx.fillRect(0, sy, 130, ROW_H);
+    ctx.strokeStyle = 'rgba(0,0,0,0.25)'; ctx.lineWidth = 1;
+    ctx.strokeRect(0, sy, 130, ROW_H);
+    if (row.charId && CHARS[row.charId]) {
+      drawBobblehead(65, sy + ROW_H/2, CHARS[row.charId], false);
+      if (player.row === r && gameState === 'playing') {
+        const pulse = 0.5 + 0.5*Math.sin(bobTime*5);
+        ctx.fillStyle = `rgba(251,191,36,${pulse})`;
+        ctx.font = 'bold 9px Courier New'; ctx.textAlign = 'center';
+        ctx.fillText('TAP TALK', 60, sy + 5);
+      }
+    }
+
+  } else if (row.type === 'checkpoint') {
+    ctx.fillStyle = '#0e2e0e'; ctx.fillRect(0, sy, CW, ROW_H);
+    const g = 0.1 + 0.06*Math.sin(bobTime*3);
+    ctx.fillStyle = `rgba(255,215,0,${g})`; ctx.fillRect(0, sy, CW, ROW_H);
+    ctx.fillStyle = '#ffd700';
+    ctx.font = 'bold 10px Courier New'; ctx.textAlign = 'center';
+    ctx.fillText('✦  CHECKPOINT  ✦', CW/2, sy + ROW_H/2 + 4);
+    ctx.font = '16px serif';
+    ctx.fillText('🚩', 16, sy+ROW_H/2+5);
+    ctx.fillText('🚩', CW-16, sy+ROW_H/2+5);
+
+  } else if (row.type === 'finish') {
+    const grad = ctx.createLinearGradient(0, sy, 0, sy+ROW_H);
+    grad.addColorStop(0,'#1a0a3a'); grad.addColorStop(1,'#2d1a0a');
+    ctx.fillStyle = grad; ctx.fillRect(0, sy, CW, ROW_H);
+    ctx.strokeStyle = '#ffd700'; ctx.lineWidth = 3;
+    ctx.strokeRect(1, sy+1, CW-2, ROW_H-2);
+    drawBobblehead(CW-70, sy+ROW_H/2, TRUMP_CHAR, false);
+    ctx.fillStyle = '#ffd700'; ctx.font = 'bold 12px Courier New'; ctx.textAlign = 'center';
+    ctx.fillText('🏛  TRUMP TOWER — DELIVER THE FILES', CW/2 - 30, sy+ROW_H/2+5);
+    if (gameState !== 'win') {
+      ctx.fillStyle = `rgba(255,215,0,${0.5+0.5*Math.sin(bobTime*4)})`;
+      ctx.font = 'bold 9px Courier New';
+      ctx.fillText('▲ MOVE UP TO WIN ▲', CW/2 - 30, sy+ROW_H/2+18);
+    }
+
+  } else if (row.type === 'start') {
+    ctx.fillStyle = '#0f2a40'; ctx.fillRect(0, sy, CW, ROW_H);
+    const wt = Date.now()/1000;
+    ctx.fillStyle = `rgba(30,96,145,${0.4+0.1*Math.sin(wt*2)})`;
+    ctx.fillRect(0, sy, CW, ROW_H);
+    for (let wx = 0; wx < CW; wx += 36) {
+      ctx.fillStyle = 'rgba(255,255,255,0.1)';
+      ctx.fillRect(wx + Math.sin(wt+wx)*4, sy+ROW_H*0.4, 20, 3);
+    }
+    ctx.fillStyle = '#7dd3fc'; ctx.font = 'bold 10px Courier New'; ctx.textAlign = 'center';
+    ctx.fillText('🏖  LITTLE ST. JAMES DOCK — ESCAPE NORTH', CW/2, sy+ROW_H/2+4);
+  }
+}
+
+function drawVan(x, sy, color, label) {
+  const isMassage = label.includes('MASSAGE') || label.includes('NDA') || label.includes('COMPUTER');
+  const isGovt = color === '#2a2a2a' || label.includes('GOVT') || label.includes('CONTRACT');
+
+  ctx.fillStyle = color;
+  rr(x, sy, VAN_W, VAN_H, 5); ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = 'rgba(0,0,0,0.1)'; ctx.fillRect(x+5, sy+2, VAN_W-10, 5);
+
+  if (isGovt) {
+    ctx.fillStyle = '#555'; ctx.fillRect(x+7, sy+5, 13, 10); ctx.fillRect(x+26, sy+5, 13, 10);
+    ctx.fillStyle = '#666'; ctx.fillRect(x+VAN_W-20, sy+3, 14, 18);
+    ctx.strokeStyle = '#888'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(x+VAN_W/2, sy); ctx.lineTo(x+VAN_W/2, sy-9); ctx.stroke();
+    ctx.fillStyle = '#111'; ctx.font = 'bold 6px Courier New'; ctx.textAlign = 'center';
+    ctx.fillText(label, x+VAN_W/2, sy+VAN_H-9);
+    ctx.fillStyle = '#777'; ctx.fillText('CLASSIFIED', x+VAN_W/2, sy+VAN_H-2);
+  } else if (isMassage) {
+    ctx.fillStyle = '#aaa'; ctx.fillRect(x+7, sy+5, 13, 11); ctx.fillRect(x+26, sy+5, 13, 11);
+    ctx.fillStyle = '#666'; ctx.font = '5px Courier New'; ctx.textAlign = 'center';
+    ctx.fillText('NO PEEP', x+13, sy+12); ctx.fillText('NO PEEP', x+32, sy+12);
+    ctx.fillStyle = '#94a3b8'; ctx.fillRect(x+VAN_W-19, sy+4, 13, 18);
+    ctx.fillStyle = 'rgba(0,0,0,0.8)'; ctx.font = 'bold 6px Courier New';
+    ctx.fillText(label, x+VAN_W/2, sy+VAN_H-9);
+    ctx.fillStyle = '#e94560'; ctx.fillText('CALL 555-MASSAGE', x+VAN_W/2, sy+VAN_H-2);
+  } else {
+    ctx.fillStyle = '#b8dff0'; ctx.fillRect(x+7, sy+5, 13, 11); ctx.fillRect(x+26, sy+5, 13, 11);
+    ctx.fillStyle = '#93c5d0'; ctx.fillRect(x+VAN_W-19, sy+4, 13, 18);
+    ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.font = 'bold 6px Courier New'; ctx.textAlign = 'center';
+    ctx.fillText(label, x+VAN_W/2, sy+VAN_H-9);
+    ctx.fillStyle = '#777'; ctx.fillText('★ PRIVATE CHARTER ★', x+VAN_W/2, sy+VAN_H-2);
+  }
+  ['#111','#111'].forEach((c,i) => {
+    const wx = i===0 ? x+14 : x+VAN_W-14;
+    ctx.fillStyle = c; ctx.beginPath(); ctx.arc(wx, sy+VAN_H, 7, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#555'; ctx.beginPath(); ctx.arc(wx, sy+VAN_H, 3.5, 0, Math.PI*2); ctx.fill();
+  });
+}
+
+function drawBobblehead(cx, cy, char, big) {
+  const headR = big ? 44 : 38;
+  const bob = Math.sin(bobTime * 1.7 + cx * 0.5) * 3;
+  const headCY = cy - (big?24:20) + bob;
+  const img = IMGS[char.imgId];
+
+  ctx.fillStyle = char.color;
+  rr(cx-16, cy+3, 32, 22, 4); ctx.fill();
+  ctx.fillStyle = '#f0c88a'; ctx.fillRect(cx-6, cy-10, 12, 15);
+
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, headCY, headR, 0, Math.PI*2); ctx.clip();
+  if (img) {
+    const aspect = img.naturalWidth / img.naturalHeight;
+    const drawH = headR * 2 * 1.15;
+    const drawW = drawH * aspect;
+    ctx.drawImage(img, cx - drawW/2, headCY - headR - 4, drawW, drawH);
+  } else {
+    ctx.fillStyle = '#f5d090'; ctx.fillRect(cx-headR, headCY-headR, headR*2, headR*2);
+    ctx.fillStyle = '#1a1a2e';
+    ctx.beginPath(); ctx.arc(cx-10, headCY-2, 4, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx+10, headCY-2, 4, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = '#7c3000'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, headCY+10, 9, 0.2, Math.PI-0.2); ctx.stroke();
+  }
+  ctx.restore();
+
+  ctx.strokeStyle = 'rgba(0,0,0,0.3)'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(cx, headCY, headR, 0, Math.PI*2); ctx.stroke();
+  ctx.strokeStyle = 'rgba(0,0,0,0.18)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(cx, cy-10); ctx.lineTo(cx, headCY+headR-3); ctx.stroke();
+
+  const label = char.name.split(' ')[0];
+  const lw = label.length * 6.5 + 14;
+  ctx.fillStyle = 'rgba(0,0,0,0.85)';
+  rr(cx-lw/2, cy+27, lw, 15, 3); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 9px Courier New'; ctx.textAlign = 'center';
+  ctx.fillText(label, cx, cy+39);
+}
+
+function drawPlayer(sx, sy) {
+  const bob = Math.sin(bobTime*6)*1.5;
+  const hR = 11;
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  ctx.beginPath(); ctx.ellipse(sx, sy+hR+14, 10, 4, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#c2660a'; rr(sx-10, sy+2+bob, 20, 17, 4); ctx.fill();
+  ctx.fillStyle = '#7c2d12'; ctx.fillRect(sx+5, sy+5+bob, 10, 11);
+  ctx.font = '8px serif'; ctx.textAlign = 'center';
+  ctx.fillText('📁', sx+10, sy+13+bob);
+  ctx.fillStyle = '#fde68a'; ctx.fillRect(sx-4, sy-6+bob, 8, 10);
+  ctx.fillStyle = '#fde68a';
+  ctx.beginPath(); ctx.arc(sx, sy-5+bob, hR, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle='rgba(0,0,0,0.15)'; ctx.lineWidth=1; ctx.stroke();
+  ctx.fillStyle = '#1f2937';
+  ctx.fillRect(sx-6, sy-8+bob, 3, 3); ctx.fillRect(sx+3, sy-8+bob, 3, 3);
+  ctx.fillStyle = '#fbbf24'; ctx.font = 'bold 7px Courier New';
+  ctx.fillText('FAI', sx, sy-hR-2+bob);
+}
+
+function drawHUD() {
+  ctx.fillStyle = 'rgba(0,0,0,0.82)'; ctx.fillRect(0, 0, CW, 24);
+  const prog = (NUM_ROWS-1-player.row)/(NUM_ROWS-1);
+  const pct = Math.round(prog*100);
+  ctx.fillStyle = pct>70?'#4ade80':pct>40?'#fbbf24':'#e94560';
+  ctx.font = 'bold 10px Courier New'; ctx.textAlign = 'left';
+  ctx.fillText(`ESCAPE: ${pct}%`, 8, 16);
+  ctx.fillStyle = '#333'; ctx.fillRect(82, 7, 150, 9);
+  const bg = ctx.createLinearGradient(82,0,232,0);
+  bg.addColorStop(0,'#e94560'); bg.addColorStop(0.5,'#fbbf24'); bg.addColorStop(1,'#4ade80');
+  ctx.fillStyle = bg; ctx.fillRect(82, 7, 150*prog, 9);
+  ctx.fillStyle = '#e94560'; ctx.font = 'bold 10px Courier New'; ctx.textAlign = 'center';
+  ctx.fillText('ESCAPE FROM LITTLE ST. JAMES', CW/2, 16);
+  ctx.textAlign = 'right'; ctx.fillStyle = '#ffd700';
+  const cp = player.lastCheckpoint < NUM_ROWS-1 ? `🚩 CP ${NUM_ROWS-1-player.lastCheckpoint}/${NUM_ROWS-2}` : '🏖 DOCK';
+  ctx.fillText(cp, CW-8, 16);
+
+  const curRow = ROWS[player.row];
+  if (curRow.type === 'van') {
+    ctx.fillStyle = `rgba(239,68,68,${0.6+0.4*Math.sin(bobTime*10)})`;
+    ctx.font = 'bold 9px Courier New'; ctx.textAlign = 'center';
+    ctx.fillText('⚠  MOVE FAST — VAN ZONE', CW/2, CH-5);
+  } else if (curRow.type === 'safe' && curRow.charId) {
+    ctx.fillStyle = '#4ade80'; ctx.font = '9px Courier New'; ctx.textAlign = 'center';
+    ctx.fillText(`TAP TALK to speak with ${CHARS[curRow.charId]?.name}`, CW/2, CH-5);
+  } else if (curRow.type === 'checkpoint') {
+    ctx.fillStyle = '#ffd700'; ctx.font = '9px Courier New'; ctx.textAlign = 'center';
+    ctx.fillText('✓ CHECKPOINT — SAFE', CW/2, CH-5);
+  }
+}
+
+function drawDialog() {
+  ctx.fillStyle = 'rgba(0,0,20,0.6)'; ctx.fillRect(0,0,CW,CH);
+  const bx=12, by=CH-158, bw=CW-24, bh=148;
+  ctx.fillStyle = '#090e26'; rr(bx,by,bw,bh,8); ctx.fill();
+  ctx.strokeStyle = '#e94560'; ctx.lineWidth = 3; rr(bx,by,bw,bh,8); ctx.stroke();
+
+  if (dlgChar) {
+    drawBobblehead(bx+bw-60, by+bh/2+10, dlgChar, false);
+  }
+
+  const isT = dlgChar === TRUMP_CHAR;
+  ctx.fillStyle = isT ? '#ffd700' : '#e94560';
+  ctx.font = 'bold 13px Courier New'; ctx.textAlign = 'left';
+  ctx.fillText(dlgChar?.name || '', bx+14, by+21);
+
+  ctx.fillStyle = '#dde4f0'; ctx.font = '12px Courier New';
+  wrapText(dlgText, bw-135, 4).forEach((line,i) => ctx.fillText(line, bx+14, by+44+i*20));
+
+  if (dlgDone) {
+    ctx.fillStyle = `rgba(233,69,96,${0.5+0.5*Math.sin(bobTime*5)})`;
+    ctx.font = '9px Courier New'; ctx.textAlign = 'right';
+    ctx.fillText('▼ TAP', bx+bw-12, by+bh-8);
+  }
+}
+
+function wrapText(text, maxW, maxLines=3) {
+  ctx.font = '12px Courier New';
+  const words = text.split(' '); const lines = []; let cur='';
+  for (const w of words) {
+    const t = cur?cur+' '+w:w;
+    if (ctx.measureText(t).width>maxW && cur) { lines.push(cur); cur=w; }
+    else cur=t;
+  }
+  if (cur) lines.push(cur);
+  return lines.slice(0,maxLines);
+}
+
+function rr(x,y,w,h,r) {
+  ctx.beginPath();
+  ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y); ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+  ctx.lineTo(x+w,y+h-r); ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h); ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r); ctx.quadraticCurveTo(x,y,x+r,y);
+  ctx.closePath();
+}
+
+// ═══════════════════════════════════════════════════════════
+// MAIN LOOP
+// ═══════════════════════════════════════════════════════════
+function loop(ts) {
+  const dt = Math.min(ts - last, 80); last = ts;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// Init overlay state
+updateOverlay();
+</script>
+</body>
+</html>
